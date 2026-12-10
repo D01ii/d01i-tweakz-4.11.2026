@@ -56,6 +56,17 @@ export async function activate({ key, installId, hwid, label = null, ipHash = nu
       `SELECT * FROM devices WHERE license_id = $1 AND install_id = $2 FOR UPDATE`,
       [lic.id, instId]
     );
+    // Every transition from inactive to active consumes a slot, including reactivation.
+    // The license row is locked above, so competing activations serialize.
+    if (devR.rows.length && !devR.rows[0].active) {
+      const count = await client.query(
+        'SELECT COUNT(*)::int AS n FROM devices WHERE license_id = $1 AND active = TRUE',
+        [lic.id]
+      );
+      if (count.rows[0].n >= lic.max_devices) {
+        return { ok: false, code: 'DEVICE_LIMIT_REACHED', maxDevices: lic.max_devices };
+      }
+    }
     let device;
     if (devR.rows.length) {
       device = devR.rows[0];

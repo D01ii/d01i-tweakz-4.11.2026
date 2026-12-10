@@ -35,7 +35,7 @@ test('R8: produkcja fail-closed - MFA wymagane bez jawnego ADMIN_REQUIRE_MFA=fal
 test('R8: produkcja wymaga osobnego LICENSE_KEY_PEPPER (bez fallbacku do SECURITY_PEPPER)', () => {
   assert.throws(() => loadConfig({
     NODE_ENV: 'production', SECURITY_PEPPER: 'x', SECRET_ENC_KEY: 'a'.repeat(64),
-    ALLOW_EPHEMERAL_KEYS: 'true',
+    LICENSE_KEY_PEPPER: '', ALLOW_EPHEMERAL_KEYS: 'true',
   }), /LICENSE_KEY_PEPPER/);
   const ok = loadConfig({
     NODE_ENV: 'production', SECURITY_PEPPER: 'x', SECRET_ENC_KEY: 'a'.repeat(64),

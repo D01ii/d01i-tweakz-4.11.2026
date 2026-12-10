@@ -47,18 +47,34 @@ test('rownolegle uruchomienie migratora nie duplikuje migracji (advisory lock)',
 test('R4: prawdziwa wspolbieznosc migratora - cztery niezalezne procesy na CZYSTEJ bazie', async () => {
   // Osobna, czysta baza bez schema_migrations (nie ta z before()).
   const { execFileSync, spawn } = await import('node:child_process');
-  const raceDb = 'postgresql://postgres@/d01i_test_migrace?host=/tmp/d01i-pgdata';
   const { Pool } = await import('pg');
-  const admin = new Pool({ connectionString: 'postgresql://postgres@/postgres?host=/tmp/d01i-pgdata' });
-  await admin.query('DROP DATABASE IF EXISTS d01i_test_migrace');
-  await admin.query('CREATE DATABASE d01i_test_migrace');
+  // Uzywaj tego samego transportu co testowa baza CI (TCP albo lokalny socket).
+  // Nie zakladaj stalej sciezki /tmp/d01i-pgdata, ktorej nie ma na GitHub-hosted runnerach.
+  const sourceUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || 'postgresql://postgres@/postgres?host=/tmp/d01i-pgdata';
+  const adminUrl = new URL(sourceUrl);
+  adminUrl.pathname = '/postgres';
+  const raceDbName = `d01i_test_migrace_${process.pid}_${Date.now()}`;
+  const raceUrl = new URL(sourceUrl);
+  raceUrl.pathname = `/${raceDbName}`;
+  const raceDb = raceUrl.toString();
+
+  const admin = new Pool({ connectionString: adminUrl.toString() });
+  await admin.query(`CREATE DATABASE "${raceDbName}"`);
   await admin.end();
 
   // 4 niezalezne procesy jednoczesnie migruja pusta baze
+  const childEnv = {
+    ...process.env,
+    DATABASE_URL: raceDb,
+    SECURITY_PEPPER: 'x',
+    SECRET_ENC_KEY: 'a'.repeat(64),
+    ALLOW_EPHEMERAL_KEYS: 'true',
+  };
+  delete childEnv.TEST_DATABASE_URL;
   const procs = Array.from({ length: 4 }, () =>
     spawn(process.execPath, ['test/migrator-race-child.mjs'], {
       cwd: new URL('..', import.meta.url).pathname,
-      env: { ...process.env, DATABASE_URL: raceDb, SECURITY_PEPPER: 'x', SECRET_ENC_KEY: 'a'.repeat(64), ALLOW_EPHEMERAL_KEYS: 'true' },
+      env: childEnv,
       stdio: 'pipe',
     })
   );
@@ -71,13 +87,18 @@ test('R4: prawdziwa wspolbieznosc migratora - cztery niezalezne procesy na CZYST
   for (const r of results) assert.equal(r.code, 0, `proces migratora zakonczyl sie bledem: ${r.out.slice(-300)}`);
 
   const check = new Pool({ connectionString: raceDb });
-  const names = await check.query('SELECT name, count(*)::int AS n FROM schema_migrations GROUP BY name HAVING count(*) > 1');
-  assert.equal(names.rows.length, 0, 'kazda migracja w schema_migrations dokladnie raz');
-  const total = await check.query('SELECT count(*)::int AS n FROM schema_migrations');
-  assert.equal(total.rows[0].n, 2, 'wszystkie migracje zastosowane');
-  const tables = await check.query(`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema='public'`);
-  assert.ok(tables.rows[0].n >= 8, 'schemat kompletny');
-  const constr = await check.query(`SELECT count(*)::int AS n FROM information_schema.table_constraints WHERE constraint_name='licenses_max_devices_check'`);
-  assert.equal(constr.rows[0].n, 1, 'migracja 0002 zastosowana (CHECK max_devices<=2)');
-  await check.end();
+  try {
+    const names = await check.query('SELECT name, count(*)::int AS n FROM schema_migrations GROUP BY name HAVING count(*) > 1');
+    assert.equal(names.rows.length, 0, 'kazda migracja w schema_migrations dokladnie raz');
+    const total = await check.query('SELECT count(*)::int AS n FROM schema_migrations');
+    assert.equal(total.rows[0].n, 2, 'wszystkie migracje zastosowane');
+    const tables = await check.query(`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema='public'`);
+    assert.ok(tables.rows[0].n >= 8, 'schemat kompletny');
+    const constr = await check.query(`SELECT count(*)::int AS n FROM information_schema.table_constraints WHERE constraint_name='licenses_max_devices_check'`);
+    assert.equal(constr.rows[0].n, 1, 'migracja 0002 zastosowana (CHECK max_devices<=2)');
+  } finally {
+    await check.end();
+    const cleanup = new Pool({ connectionString: adminUrl.toString() });
+    try { await cleanup.query(`DROP DATABASE IF EXISTS "${raceDbName}"`); } finally { await cleanup.end(); }
+  }
 });
