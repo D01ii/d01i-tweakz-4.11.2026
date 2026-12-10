@@ -612,18 +612,7 @@ function Disable-Hibernation {
     }
 }
 function Set-Mmcss {
-    Write-Step 'MMCSS: profil gamingowy'
-    $p = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
-    Set-Reg $p SystemResponsiveness 0 DWord
-    Set-Reg $p NetworkThrottlingIndex 0xFFFFFFFF DWord
-    Set-Reg $p NoLazyMode 1 DWord
-    $g = "$p\Tasks\Games"
-    Set-Reg $g 'GPU Priority' 8 DWord
-    Set-Reg $g Priority 8 DWord
-    Set-Reg $g 'Scheduling Category' High String
-    Set-Reg $g 'SFIO Priority' High String
-    Write-Ok 'MMCSS Games: High, GPU prio 8, zero throttlingu.'
-    Add-Applied 'reg-mmcss'
+    Write-Warn 'Operacja wylaczona: brak potwierdzonej uniwersalnej korzysci lub bezpiecznego rollbacku.'
 }
 function Set-Priority {
     Write-Step 'Priorytety/GameDVR/Game Mode'
@@ -648,46 +637,7 @@ function Set-MouseFix {
     Add-Applied 'ui-mouse'
 }
 function Set-Network {
-    Write-Step 'TCP/IP: low-latency'
-    $par = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters'
-    Set-Reg $par Tcp1323Opts 1 DWord
-    Set-Reg $par TcpDelAckTicks 0 DWord
-    Set-Reg $par TCPNoDelay 1 DWord
-    Set-Reg $par TcpAckFrequency 1 DWord
-    Set-Reg $par TCPTimedWaitDelay 30 DWord
-    Set-Reg $par MaxUserPort 65534 DWord
-    Set-Reg $par DefaultTTL 64 DWord
-    Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Psched' NonBestEffortLimit 0 DWord
-    Get-ChildItem "$par\Interfaces" -ErrorAction SilentlyContinue | ForEach-Object {
-        Set-Reg $_.PSPath TcpAckFrequency 1 DWord | Out-Null
-        Set-Reg $_.PSPath TCPNoDelay 1 DWord | Out-Null
-    }
-    try {
-        Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | ForEach-Object {
-            # Backup stanu adaptera PRZED zmiana (RSC, zarzadzanie energia, PnPCapabilities).
-            if (-not ($script:State.NetUndo | Where-Object { $_.Name -eq $_.Name })) {
-                $rsc = $null; $pm = $null
-                try { $rsc = (Get-NetAdapterRsc -Name $_.Name -ErrorAction Stop).IPv4 } catch {}
-                try { $pm  = (Get-NetAdapterPowerManagement -Name $_.Name -ErrorAction Stop).AllowComputerToTurnOffDevice } catch {}
-                $script:State.NetUndo += [pscustomobject]@{ Name=$_.Name; RscIPv4=$rsc; RscIPv6=$rsc; PowerMgmt=$pm; PnPCapabilities=$null }
-            }
-            $nu = $script:State.NetUndo | Where-Object { $_.Name -eq $_.Name } | Select-Object -First 1
-            Disable-NetAdapterRsc -Name $_.Name -IPv4 -IPv6 -ErrorAction SilentlyContinue
-            Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue
-            $did = if ($_.PnPDeviceID) { [string]$_.PnPDeviceID } else { [string]$_.DeviceID }
-            $nk = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}' -ErrorAction SilentlyContinue | Where-Object {
-                try { (Get-ItemPropertyValue $_.PSPath DeviceInstanceID -ErrorAction SilentlyContinue) -ieq $did } catch { $false }
-            } | Select-Object -First 1
-            if ($nk) {
-                $cur = 0
-                try { $cur = [int](Get-ItemPropertyValue $nk.PSPath PnPCapabilities -ErrorAction SilentlyContinue) } catch {}
-                if ($nu -and $null -eq $nu.PnPCapabilities) { $nu.PnPCapabilities = $cur; Write-State }
-                Set-Reg -Path $nk.PSPath -Name PnPCapabilities -Value ($cur -bor 24) -Type DWord
-            }
-        }
-    } catch {}
-    Write-Ok 'TCP/IP: Nagle off, QoS 0%, NIC power off.'
-    $script:RebootNeeded=$true; Add-Applied 'net-tcp'
+    Write-Warn 'Operacja wylaczona: brak potwierdzonej uniwersalnej korzysci lub bezpiecznego rollbacku.'
 }
 function Restore-NetUndo {
     foreach ($e in @($script:State.NetUndo)) {
@@ -715,55 +665,7 @@ function Restore-FileUndo {
 }
 
 function Set-AutoDns {
-    Write-Step 'DNS: automatyczny najszybszy (15 serwerow)'
-    $dns = @(
-        @{N='Cloudflare';A='1.1.1.1';B='1.0.0.1'},
-        @{N='Google';A='8.8.8.8';B='8.8.4.4'},
-        @{N='Quad9';A='9.9.9.9';B='149.112.112.112'},
-        @{N='OpenDNS';A='208.67.222.222';B='208.67.220.220'},
-        @{N='AdGuard';A='94.140.14.14';B='94.140.15.15'},
-        @{N='CleanBrowsing';A='185.228.168.9';B='185.228.169.9'},
-        @{N='Neustar';A='156.154.70.1';B='156.154.71.1'},
-        @{N='Comodo';A='8.26.56.26';B='8.20.247.20'},
-        @{N='Yandex';A='77.88.8.8';B='77.88.8.1'},
-        @{N='Verisign';A='64.6.64.6';B='64.6.65.6'},
-        @{N='Norton';A='199.85.126.10';B='199.85.127.10'},
-        @{N='Dyn';A='216.146.35.35';B='216.146.36.36'},
-        @{N='UncensoredDNS';A='91.239.100.100';B='89.233.43.71'},
-        @{N='Freenom';A='80.80.80.80';B='80.80.81.81'},
-        @{N='Mullvad';A='194.242.2.2';B='185.222.222.222'}
-    )
-    # Pomiar REALNYM zapytaniem DNS (Resolve-DnsName), nie ICMP pingiem - ping mierzy
-    # tylko echo, nie czas odpowiedzi resolvera.
-    $best=$null; $bestMs=[double]::MaxValue
-    foreach ($d in $dns) {
-        try {
-            $sw=[System.Diagnostics.Stopwatch]::StartNew()
-            $null = Resolve-DnsName -Name $d.A -Type A -DnsOnly -ErrorAction Stop
-            $sw.Stop()
-            $ms=[math]::Round($sw.Elapsed.TotalMilliseconds,1)
-            Write-Host "     $($d.N): $ms ms (zapytanie DNS)" -ForegroundColor DarkGray
-            if ($ms -lt $bestMs) { $bestMs=$ms; $best=$d }
-        } catch { Write-Host "     $($d.N): niedostepny" -ForegroundColor DarkGray }
-    }
-    if (-not $best) { Write-Warn 'Zaden resolver DNS nie odpowiedzial - NIE zmieniam konfiguracji.'; return }
-    Write-Ok "Najszybszy resolver: $($best.N) ($bestMs ms)"
-    Assert-Backup
-    Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | ForEach-Object {
-        # Backup oryginalnej konfiguracji DNS interfejsu (wszystkie adresy + DHCP) przed zmiana.
-        if (-not ($script:State.DnsUndo | Where-Object { $_.IfIndex -eq $_.ifIndex })) {
-            try {
-                $cur = Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ErrorAction Stop
-                $script:State.DnsUndo += [pscustomobject]@{
-                    IfIndex=$_.ifIndex; InterfaceAlias=$_.Name
-                    ServerAddresses=@($cur.ServerAddresses); Dhcp=($cur.ConnectionSpecificSuffix -ne $null -and $cur.ServerAddresses.Count -eq 0)
-                }
-            } catch { $script:State.DnsUndo += [pscustomobject]@{ IfIndex=$_.ifIndex; InterfaceAlias=$_.Name; ServerAddresses=@(); Dhcp=$true } }
-            Write-State
-        }
-        Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses ($best.A,$best.B) -ErrorAction SilentlyContinue
-    }
-    Write-Ok "DNS ustawione na $($best.N)."; Add-Applied "net-dns-$($best.N)"
+    Write-Warn 'Operacja wylaczona: brak potwierdzonej uniwersalnej korzysci lub bezpiecznego rollbacku.'
 }
 function Restore-DnsUndo {
     foreach ($e in @($script:State.DnsUndo)) {
@@ -778,30 +680,7 @@ function Restore-DnsUndo {
     }
 }
 function Set-MsiMode {
-    Write-Step 'MSI Mode dla GPU/NIC/dyskow (niskie DPC)'
-    Assert-Backup
-    $paths = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Enum\PCI' -Recurse -ErrorAction SilentlyContinue | Where-Object {
-        try { Get-ItemProperty $_.PSPath DeviceParameters -ErrorAction Stop; $true } catch { $false }
-    }
-    $classes = 'Display','Net','SCSIAdapter','SDHost' -split ','
-    $n=0
-    foreach ($p in $paths) {
-        try {
-            $c = (Get-ItemProperty $p.PSPath -Name Class -ErrorAction SilentlyContinue).Class
-            if (-not $c -or $classes -notcontains $c) { continue }
-            $mp = Join-Path $p.PSPath 'Device Parameters\Interrupt Management\MessageSignaledInterruptProperties'
-            $cur = Get-ItemProperty $mp MSISupported -ErrorAction SilentlyContinue
-            if (-not $cur -or $cur.MSISupported -ne 1) {
-                Set-Reg -Path $mp -Name MSISupported -Value 1 -Type DWord
-                Set-Reg -Path $mp -Name MessageNumberLimit -Value 8 -Type DWord
-                if ($script:State.MsiTouched -notcontains $p.PSPath) { $script:State.MsiTouched += $p.PSPath }
-                $n++
-            }
-        } catch {}
-    }
-    Write-State
-    Write-Ok "MSI Mode wlaczony dla $n urzadzen (restart wymagany)."
-    $script:RebootNeeded=$true; Add-Applied 'tweak-msi'
+    Write-Warn 'Operacja wylaczona: brak potwierdzonej uniwersalnej korzysci lub bezpiecznego rollbacku.'
 }
 
 # ====================== MOCNE TWEAKI COMPETITIVE ======================
@@ -820,48 +699,7 @@ function Disable-CoreParking {
     } catch { Write-Warn "Core Parking: $($_.Exception.Message)" }
 }
 function Set-NetworkLatency {
-    Write-Step 'Siec: NDIS latency off (GSO/LSO/RSC/InterruptModeration)'
-    Assert-Backup
-    $changed=0
-    try {
-        $nics = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up'
-        foreach($n in $nics){
-            # DeviceID nie odpowiada numerowi klucza 0000/0001 w rejestrze. Uzywamy
-            # udokumentowanego cmdletu i tylko wlasciwosci obslugiwanych przez sterownik.
-            # RSS NIE jest wylaczane globalnie: na wielu CPU zwieksza to obciazenie jednego rdzenia.
-            foreach($name in @('*LsoV2IPv4','*LsoV2IPv6','*TCPUDPChecksumOffloadIPv4','*TCPUDPChecksumOffloadIPv6',
-                '*IPChecksumOffloadIPv4','*TCPChecksumOffloadIPv4','*TCPChecksumOffloadIPv6','*UDPChecksumOffloadIPv4',
-                '*UDPChecksumOffloadIPv6','*RscIPv4','*RscIPv6','*InterruptModeration')){
-                try {
-                    $cur = Get-NetAdapterAdvancedProperty -Name $n.Name -RegistryKeyword $name -ErrorAction Stop
-                    # Backup tylko wartosci, ktora faktycznie zmieniamy i ktora byla inna.
-                    if (-not ($script:State.NetUndo | Where-Object { $_.Name -eq $n.Name })) {
-                        $script:State.NetUndo += [pscustomobject]@{ Name=$n.Name; AdvProps=@() }
-                        Write-State
-                    }
-                    $nu = $script:State.NetUndo | Where-Object { $_.Name -eq $n.Name } | Select-Object -First 1
-                    if (-not ($nu.AdvProps | Where-Object { $_.Keyword -eq $name })) {
-                        $nu.AdvProps += [pscustomobject]@{ Keyword=$name; OldValue=$cur.RegistryValue; HadValue=($null -ne $cur.RegistryValue) }
-                        Write-State
-                    }
-                    if ($cur.RegistryValue -ne '0') {
-                        Set-NetAdapterAdvancedProperty -Name $n.Name -RegistryKeyword $name -RegistryValue '0' -NoRestart -ErrorAction Stop | Out-Null
-                        $changed++
-                    }
-                } catch { Write-Info "Pomijam $name dla $($n.Name) (nieobslugiwane przez sterownik)." }
-            }
-        }
-        # Disable Nagle globalnie
-        $interfaces = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces' -ErrorAction SilentlyContinue
-        foreach($i in $interfaces){
-            Set-Reg $i.PSPath TcpAckFrequency 1 DWord
-            Set-Reg $i.PSPath TcpDelAckTicks 0 DWord
-            Set-Reg $i.PSPath TCPNoDelay 1 DWord
-        }
-    } catch { Write-Warn 'Niektore karty sieciowe mogly nie dac sie ustawic.' }
-    if ($changed -gt 0) { $script:RebootNeeded=$true }
-    Write-Ok "NDIS latency tweaks zastosowane (wlasciwosci NIC: $changed)."
-    Add-Applied 'net-latency'
+    Write-Warn 'Operacja wylaczona: brak potwierdzonej uniwersalnej korzysci lub bezpiecznego rollbacku.'
 }
 function Disable-FullscreenOpt {
     Write-Step 'Gry: Fullscreen Optimizations OFF globalnie'
@@ -1061,30 +899,10 @@ function Disable-DiscordAccel {
     Write-Ok "Wykonano dla $fixed aplikacji Electron/Discord."; Add-Applied 'discord-accel'
 }
 function Set-NvidiaShaderCache {
-    Write-Step 'NVIDIA: katalog cache shaderow + ustawienia telemetryczne'
-    Assert-Backup
-    try {
-        if($script:Hw -and $script:Hw.GpuVendor -eq 'NVIDIA'){
-            $nvprefs = "$env:LOCALAPPDATA\NVIDIA Corporation\DXCache"
-            if(-not (Test-Path $nvprefs)){ New-Item $nvprefs -ItemType Directory -Force | Out-Null }
-            # Weryfikujemy katalog cache i wylaczamy dostepne ustawienia telemetryczne.
-            # Limit cache shaderow jest ustawieniem sterownika/profilu NVIDIA i nie ma bezpiecznego,
-            # uniwersalnego wpisu rejestru dla wszystkich wersji sterownika.
-            $nvkey='HKLM:\SOFTWARE\NVIDIA Corporation\Global'
-            Set-Reg $nvkey SetTelemetry 0 DWord -ErrorAction SilentlyContinue
-            Set-Reg "$nvkey\NvTweak" DisableNVScheduledTelemetry 1 DWord -ErrorAction SilentlyContinue
-            Write-Ok 'NVIDIA telemetry off; katalog cache shaderow jest gotowy.'
-        } else { Write-Info 'Brak NVIDIA, pomijam.' }
-    } catch { Write-Warn "NVIDIA tweaks: $_" }
-    Add-Applied 'nv-tweaks'
+    Write-Warn 'Operacja wylaczona: brak potwierdzonej uniwersalnej korzysci lub bezpiecznego rollbacku.'
 }
 function Disable-DeliveryOptimization {
-    Write-Step 'Delivery Optimization P2P OFF'
-    Assert-Backup
-    Set-Svc DoSvc Disabled 'Delivery Optimization'
-    Set-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config' DODownloadMode 0 DWord
-    Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' DODownloadMode 0 DWord
-    Write-Ok 'P2P Delivery Optimization OFF.'; Add-Applied 'do-p2p-off'
+    Write-Warn 'Operacja wylaczona: brak potwierdzonej uniwersalnej korzysci lub bezpiecznego rollbacku.'
 }
 function Invoke-ProBalance {
     Write-Step 'ProBalance Watcher (inteligentna regulacja priorytetow w tle)'
@@ -1128,26 +946,7 @@ function Invoke-ProBalance {
     Add-Applied 'probalance'
 }
 function Invoke-SmartISLC {
-    Write-Step 'Smart ISLC: inteligentne czyszczenie RAM (progi zalezne od RAMu)'
-    if (-not (Assert-Premium -Feature 'Smart ISLC')) { return }
-    # Progi wg zalecen ISLC Wagnard: standby >= X i free < Y
-    $ramGB=[math]::Round(((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB),0)
-    if($ramGB -ge 64){$standbyThresh=4096MB;$freeThresh=8192MB}
-    elseif($ramGB -ge 32){$standbyThresh=2048MB;$freeThresh=4096MB}
-    elseif($ramGB -ge 16){$standbyThresh=1024MB;$freeThresh=2048MB}
-    else{$standbyThresh=512MB;$freeThresh=1024MB}
-    Write-Info "Progi dla ${ramGB}GB: standby>$([math]::Round($standbyThresh/1MB))MB i free<$([math]::Round($freeThresh/1MB))MB"
-    $script:ISLCJob = Start-Job -ScriptBlock {
-        param($st,$ft)
-        Add-Type @'
-using System; using System.Runtime.InteropServices;
-namespace D01iSLC {
-    public class M {
-        [DllImport("ntdll.dll")] public static extern uint NtSetSystemInformation(int c, ref uint v, int s);
-        [DllImport("ntdll.dll")] public static extern uint NtSetTimerResolution(uint d, bool s, out uint c);
-        [DllImport("kernel32.dll", SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)] public static extern bool GlobalMemoryStatusEx([In,Out] MEMORYSTATUSEX lpBuffer);
-        [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Auto)] public class MEMORYSTATUSEX { public uint dwLength; public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; public MEMORYSTATUSEX(){dwLength=(uint)Marshal.SizeOf(this);} }
-    }
+    Write-Warn 'Operacja wylaczona: brak potwierdzonej uniwersalnej korzysci lub bezpiecznego rollbacku.'
 }
 '@ -ErrorAction SilentlyContinue
         $c=[uint32]0;[D01iSLC.M]::NtSetTimerResolution(5000,$true,[ref]$c)|Out-Null
@@ -1181,18 +980,7 @@ function Disable-USBSelectiveSuspend {
     Write-Ok 'USB Selective Suspend OFF.'; Add-Applied 'usb-suspend'
 }
 function Set-SSDTweaks {
-    Write-Step 'Dysk SSD/NVMe: optymalizacja zapisow'
-    Assert-Backup
-    $fs='HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
-    Set-Reg $fs NtfsDisableLastAccessUpdate 1 DWord  # wylacz znacznik ostatniego dostepu
-    Set-Reg $fs NtfsMemoryUsage 2 DWord             # cache NTFS na maksa
-    Set-Reg $fs DontVerifyRandomDrivers 1 DWord
-    Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control' WaitToKillServiceTimeout 2000 String
-    Set-Reg 'HKCU:\Control Panel\Desktop' WaitToKillAppTimeout 2000 String
-    Set-Reg 'HKCU:\Control Panel\Desktop' HungAppTimeout 2000 String
-    Set-Reg 'HKCU:\Control Panel\Desktop' AutoEndTasks '1' String
-    Set-Reg $fs NtfsDisable8dot3NameCreation 2 DWord
-    Write-Ok 'SSD optymalizacja, szybkie wylaczanie (2s).'; Add-Applied 'ssd-tweaks'
+    Write-Warn 'Operacja wylaczona: brak potwierdzonej uniwersalnej korzysci lub bezpiecznego rollbacku.'
 }
 function Disable-EdgePreload {
     Write-Step 'Edge Startup Boost i widgety OFF'
