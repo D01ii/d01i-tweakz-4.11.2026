@@ -26,6 +26,16 @@ Produkcja = Ubuntu Server + PostgreSQL + Caddy (TLS) + Cloudflare Tunnel. Window
 7. Backupy: cron `0 3 * * * root /opt/d01i-tweakz/deploy/ubuntu/backup-database.sh` — patrz `BACKUP_RESTORE.md`.
 8. Aktualizacje: `sudo bash deploy/ubuntu/update-ubuntu.sh` (robi backup przed zmianą, rollback w razie błędu).
 
+## Pierwsze logowanie z wymaganym MFA
+
+Po starcie backend tworzy konto bootstrap, jeśli ustawiono `ADMIN_BOOTSTRAP_ENABLED=true` i baza nie ma administratorów. Przed pierwszym logowaniem zarejestruj TOTP w prywatnym terminalu na serwerze. Uruchom polecenie jako użytkownik usługi z jej konfiguracją:
+
+```bash
+sudo -u d01i bash -c 'cd /opt/d01i-tweakz && set -a && source /etc/d01i-tweakz/.env && set +a && node src/cli/enroll-admin-mfa.js admin'
+```
+
+Zastąp `admin` nazwą konta bootstrap. Dodaj wyświetlony klucz do aplikacji TOTP, podaj wygenerowany kod i zachowaj kody odzyskiwania. Dopiero wtedy zaloguj się w panelu. Tej samej procedury użyj dla nowych kont wymagających MFA. Polecenie nie zmienia konfiguracji konta z już aktywnym MFA. Wyłącz bootstrap po założeniu pierwszego konta.
+
 ## Twardnienie systemd (deploy/systemd/d01i-backend.service)
 
 NoNewPrivileges, ProtectSystem=strict, ProtectHome, PrivateTmp, PrivateDevices,

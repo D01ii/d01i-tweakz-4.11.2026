@@ -49,8 +49,10 @@ test('burst blednych kluczy wywoluje alert FAILED_KEY_BURST i czasowa blokade IP
   const blocks = await t.query(`SELECT ip_hash FROM ip_blocks WHERE NOT lifted AND until > now()`);
   assert.ok(blocks.rows.length > 0, 'IP powinien byc czasowo zablokowany');
   // kolejne zadanie z tego IP -> 429
-  const r = await t.client('/api/v1/admin/ops/health');
+  const r = await t.client('/api/v1/config');
   assert.equal(r.status, 429);
+  const health = await t.client('/api/v1/admin/ops/health');
+  assert.equal(health.status, 200);
   // sprzatanie: cofamy blokade, zeby kolejne testy mogly dzialac
   const { liftBlock } = await import('../src/services/abuseService.js');
   const bl = await t.query(`SELECT ip_hash FROM ip_blocks WHERE NOT lifted`);

@@ -1,18 +1,22 @@
 // Pomocnicy testow integracyjnych: osobna baza, migracje, aplikacja na losowym porcie.
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { generateKeyPairSync } from 'node:crypto';
 
-// Baza per plik testowy (node --test uruchamia pliki rownolegle), ustawiana przez TEST_DB_NAME.
+// Kazdy zestaw (takze proces potomny) dostaje wlasna baze.
 export function testDbUrl() {
-  // R8: jeden spójny sposób — preferuj dedykowany TEST_DATABASE_URL, potem DATABASE_URL
-  // (CI ustawia oba; lokalnie bez env używamy wydzielonego socketu /tmp/d01i-pgdata).
-  if (process.env.TEST_DATABASE_URL) return process.env.TEST_DATABASE_URL;
-  if (process.env.DATABASE_URL && !process.env.TEST_DB_NAME) return process.env.DATABASE_URL;
-  const name = process.env.TEST_DB_NAME ? `d01i_test_${process.env.TEST_DB_NAME}` : 'd01i_test';
-  return `postgresql://postgres@/${name}?host=/tmp/d01i-pgdata`;
+  const base = process.env.TEST_DATABASE_URL || 'postgresql://postgres@localhost/d01i_test?host=/tmp/d01i-pgdata';
+  const url = new URL(base.replace(/^(postgres(?:ql)?:\/\/[^/?#]*@)\//, '$1localhost/'));
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !/^\/d01i_test(?:_[a-z0-9_]+)?$/.test(url.pathname)
+      || url.searchParams.has('database') || url.searchParams.has('dbname')) {
+    throw new Error('TEST_DATABASE_URL musi wskazywac dedykowana baze d01i_test lub d01i_test_*');
+  }
+  if (process.env.TEST_DB_NAME) {
+    if (!/^[a-z0-9_]+$/.test(process.env.TEST_DB_NAME)) throw new Error('Nieprawidlowa nazwa zestawu testowego');
+    url.pathname += `_${process.env.TEST_DB_NAME}`;
+  }
+  return url.href;
 }
 
 export function testEnv(overrides = {}) {
@@ -25,6 +29,7 @@ export function testEnv(overrides = {}) {
   return {
     NODE_ENV: 'test',
     DATABASE_URL: testDbUrl(),
+    MIGRATIONS_DATABASE_URL: '',
     SECURITY_PEPPER: 'test-pepper',
     SECRET_ENC_KEY: 'a'.repeat(64), // 32 bajty hex dla testow
     ED25519_PRIVATE_KEY_PATH: privPath,
@@ -47,6 +52,12 @@ export async function setupTestApp(envOverrides = {}) {
   const { createApp } = await import('../src/app.js');
   const { migrate } = await import('../src/db/migrate.js');
   const { query, closePool } = await import('../src/db/pool.js');
+
+  const database = await query('SELECT current_database() AS name');
+  if (database.rows[0].name !== new URL(testDbUrl()).pathname.slice(1)) {
+    await closePool();
+    throw new Error('Polaczono z inna baza niz oczekiwana baza testowa');
+  }
 
   // Czysta baza przed kazdym zestawem testow
   await query(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`);

@@ -45,6 +45,10 @@ jobs:
           if ($fail -gt 0) { exit 1 }
           Write-Host "PS7: wszystkie pliki OK"
 
+      - name: Test cofania zmian z mockami
+        shell: pwsh
+        run: ./client/test/undo.test.ps1
+
   module-import-and-license:
     name: Import modułu + testy licencji (mock API)
     runs-on: windows-latest
@@ -150,10 +154,15 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: cd backend && npm ci
+      - run: |
+          for name in admin license migrations ratelimit refreshwin secrets security; do
+            createdb -h 127.0.0.1 -U postgres "d01i_test_${name}"
+          done
+        env:
+          PGPASSWORD: postgres
       - run: cd backend && npm test
         env:
-          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/d01i_test
           SECURITY_PEPPER: ci-pepper
           LICENSE_KEY_PEPPER: ci-license-pepper
           SECRET_ENC_KEY: ${{ secrets.CI_SECRET_ENC_KEY }}

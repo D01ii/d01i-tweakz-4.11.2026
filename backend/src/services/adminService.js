@@ -3,7 +3,7 @@ import { authenticator } from 'otplib';
 import { query, withTransaction } from '../db/pool.js';
 import { config } from '../config/index.js';
 import { sha256Hex, randomToken, randomUuid, pepperedHash } from '../utils/crypto.js';
-import { logAudit } from './auditService.js';
+import { logAudit, logAuditTx } from './auditService.js';
 import { encryptSecret, decryptSecret } from '../utils/secretCrypto.js';
 
 authenticator.options = { step: 30, window: 1 };
@@ -177,6 +177,29 @@ export async function logoutAdmin(sessionToken) {
 }
 
 // ------------------------------ MFA (TOTP) ------------------------------
+
+// Provisioning przez zaufana konsole serwera. Konto z aktywnym MFA pozostaje bez zmian.
+export async function provisionInitialTotp(username, secret, code) {
+  if (!/^\d{6}$/.test(code) || !authenticator.check(code, secret)) {
+    throw new Error('Nieprawidlowy kod TOTP');
+  }
+  const recoveryCodes = Array.from({ length: 10 }, () => randomToken(8).toUpperCase());
+  await withTransaction(async (client) => {
+    const result = await client.query(
+      `UPDATE admins SET totp_secret = $2, totp_enabled = TRUE, recovery_codes = $3
+       WHERE username = $1 AND is_active AND NOT totp_enabled RETURNING id`,
+      [username.toLowerCase(), encryptSecret(secret), recoveryCodes.map(sha256Hex)]
+    );
+    if (!result.rows.length) throw new Error('Konto musi byc aktywne i bez skonfigurowanego MFA');
+    const { id } = result.rows[0];
+    await client.query(
+      `UPDATE admin_sessions SET revoked = TRUE, revoked_at = now() WHERE admin_id = $1 AND NOT revoked`,
+      [id]
+    );
+    await logAuditTx(client, { actorType: 'system', actorId: id, action: 'admin.mfa.provisioned', severity: 'critical' });
+  });
+  return { recoveryCodes };
+}
 
 export async function setupTotp(adminId, { password, totp = null, recoveryCode = null, exceptSessionId = null } = {}) {
   // R7: kazda zmiana konfiguracji MFA wymaga ponownego uwierzytelnienia (haslo + TOTP/kod odzyskiwania gdy MFA aktywne).

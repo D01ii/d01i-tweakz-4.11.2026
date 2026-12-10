@@ -11,11 +11,11 @@ import { encryptSecret } from '../../utils/secretCrypto.js';
 
 const router = Router();
 
-router.get('/health', async (req, res) => {
+export async function health(req, res) {
   let db = false;
   try { db = await healthCheck(); } catch { db = false; }
   res.status(db ? 200 : 503).json({ ok: db, db, time: new Date().toISOString() });
-});
+}
 
 router.get('/stats', requireAdmin, async (req, res, next) => {
   try {

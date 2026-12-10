@@ -15,11 +15,10 @@ Wygenerowanie klucza (raz, na serwerze, wynik zapisz też w menedżerze haseł o
 
 ## Restore (`deploy/ubuntu/restore-database.sh`)
 
-1. Zatrzymaj backend: `systemctl stop d01i-backend`.
-2. `BACKUP_KEY_FILE=/etc/d01i-tweakz/backup.key bash restore-database.sh /var/backups/d01i-tweakz/d01i_tweakz-YYYYMMDD-HHMMSS.sql.gz.enc`
-3. Skrypt: weryfikuje sha256 (jeśli plik `.sha256` obok), deszyfruje do tmp (600), ładuje przez `psql`.
-4. Uruchom ponownie: `systemctl start d01i-backend`.
-5. Sprawdź: `curl -s http://127.0.0.1:8080/api/v1/admin/ops/health`.
+1. Uruchom `sudo BACKUP_KEY_FILE=/etc/d01i-tweakz/backup.key bash restore-database.sh /var/backups/d01i-tweakz/d01i_tweakz-YYYYMMDD-HHMMSS.sql.gz.enc`.
+2. Skrypt sprawdza sumę SHA-256, jeśli istnieje plik `.sha256`. Importuje kopię do osobnej bazy i przerywa przy błędzie SQL lub odszyfrowania. Obsługuje również dotychczasowe kopie `.sql.gz` oraz `.sql`.
+3. Dopiero po imporcie zatrzymuje backend, przełącza nazwy baz w jednej transakcji i uruchamia usługę. Poprzednia baza pozostaje pod nazwą `*_prev_*`, którą skrypt wypisuje.
+4. Sprawdź endpoint `/api/v1/admin/ops/health`, logowanie i zgodność danych. Jeśli potrzebujesz wrócić do poprzedniej bazy, zatrzymaj usługę, odsuń odtworzoną bazę pod inną nazwę i przywróć poprzednią nazwę z połączenia do bazy `postgres`. Następnie uruchom usługę i ponów kontrole.
 
 ## Test restore (zalecane raz na kwartał)
 

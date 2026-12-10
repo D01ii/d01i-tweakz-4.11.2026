@@ -259,7 +259,7 @@ report() {
  Backup:         deploy/ubuntu/backup-database.sh
 
  PIERWSZE KROKI:
- 1. Zaloguj sie do panelu (konto bootstrap z ${ENV_FILE}).
+ 1. Skonfiguruj TOTP konta bootstrap poleceniem node src/cli/enroll-admin-mfa.js (patrz docs/PRODUCTION_DEPLOYMENT.md), a potem zaloguj sie do panelu.
  2. Wlacz MFA (Konto -> MFA) i zapisz kody odzyskiwania.
  3. Wygeneruj pierwszy klucz licencyjny.
  4. Opcjonalnie ustaw webhook Discord (Ustawienia).

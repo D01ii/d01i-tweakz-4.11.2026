@@ -15,7 +15,10 @@ cp .env.example .env   # uzupełnij sekrety i klucze
 npm ci
 npm run migrate
 npm start              # http://127.0.0.1:8080  (panel: /admin)
-npm test               # 62 testy integracyjne (wymaga PostgreSQL)
+npm test               # po przygotowaniu osobnych baz testowych
 ```
 
 Szczegóły: `docs/INSTALL_UBUNTU.md`, `docs/INSTALL_WINDOWS.md`, `docs/API.md`.
+
+Konfiguracja baz testowych jest opisana w [instrukcji testów](docs/TESTING.md).
+Propozycje kolejnych funkcji są w [planie rozwoju](docs/ROADMAP.md).

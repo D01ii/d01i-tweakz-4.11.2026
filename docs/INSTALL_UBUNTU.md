@@ -38,7 +38,7 @@ export CADDY_EMAIL=admin@twojadomena.pl
 - Dezinstalacja: `sudo bash deploy/ubuntu/uninstall-ubuntu.sh` (nie usuwa bazy bez potwierdzenia)
 
 ## Pierwsze logowanie
-1. Wejdź na `https://<domena>/admin`, zaloguj się kontem bootstrap z `/etc/d01i-tweakz/.env`.
+1. Zarejestruj MFA dla konta bootstrap zgodnie z [procedurą pierwszego logowania](PRODUCTION_DEPLOYMENT.md#pierwsze-logowanie-z-wymaganym-mfa), a następnie wejdź na `https://<domena>/admin` i zaloguj się.
 2. Włącz MFA (Konto → MFA), zapisz kody odzyskiwania.
 3. Wygeneruj klucze licencyjne (zakładka Licencje).
 4. Opcjonalnie skonfiguruj webhook Discord (Ustawienia).

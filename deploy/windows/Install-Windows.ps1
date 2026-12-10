@@ -29,7 +29,7 @@ function New-SecureRandomHex([int]$ByteCount = 32) {
     $bytes = New-Object byte[] $ByteCount
     $rng = [System.Security.Cryptography.RNGCryptoServiceProvider]::new()
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-    return ([BitConverter.ToString($bytes)).Replace('-', '').ToLowerInvariant()
+    return ([BitConverter]::ToString($bytes)).Replace('-', '').ToLowerInvariant()
 }
 
 function Write-Info($m) { Write-Host "[install] $m" -ForegroundColor Cyan }

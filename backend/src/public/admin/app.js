@@ -69,7 +69,9 @@
         toast('Zalogowano.');
         renderShell();
       } catch (e) {
-        errBox.textContent = e.message;
+        errBox.textContent = e.code === 'MFA_REQUIRED'
+          ? 'To konto wymaga wstępnej konfiguracji MFA przez operatora serwera.'
+          : e.message;
         errBox.classList.remove('hidden');
         if (e.code === 'TOTP_REQUIRED' || e.code === 'MFA_INVALID') {
           document.getElementById('lg-totp-lbl').classList.remove('hidden');

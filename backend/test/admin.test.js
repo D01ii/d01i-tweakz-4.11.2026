@@ -305,3 +305,46 @@ test('R7: odpowiedzi /api maja Cache-Control: no-store', async () => {
   const r = await fetch(`${t.base}/api/v1/admin/ops/health`);
   assert.equal(r.headers.get('cache-control'), 'no-store');
 });
+
+test('wymagane MFA: pierwsza konfiguracja operatorska pozwala sie zalogowac i nie nadpisuje aktywnego MFA', async () => {
+  const { config } = await import('../src/config/index.js');
+  const { createAdmin, provisionInitialTotp } = await import('../src/services/adminService.js');
+  const { authenticator } = await import('otplib');
+  const username = 'mfa-bootstrap';
+  const password = 'first-enrollment-password';
+  await createAdmin({ username, password, role: 'superadmin' });
+  const original = config.admin.mfaRequired;
+  config.admin.mfaRequired = true;
+  try {
+    const signIn = (totp) => t.client('/api/v1/admin/login', {
+      method: 'POST', body: JSON.stringify({ username, password, totp }),
+    });
+    const blocked = await signIn();
+    assert.equal(blocked.status, 401);
+    assert.equal((await blocked.json()).error, 'MFA_REQUIRED');
+    assert.equal(blocked.headers.get('set-cookie'), null);
+
+    const secret = authenticator.generateSecret();
+    await assert.rejects(() => provisionInitialTotp(username, secret, 'bad-code'), /kod TOTP/);
+    const { recoveryCodes } = await provisionInitialTotp(username, secret, authenticator.generate(secret));
+    assert.equal(recoveryCodes.length, 10);
+    await assert.rejects(() => provisionInitialTotp(username, secret, authenticator.generate(secret)), /skonfigurowanego MFA/);
+    assert.equal((await signIn()).status, 401);
+    const loggedIn = await signIn(authenticator.generate(secret));
+    assert.equal(loggedIn.status, 200);
+    assert.match(loggedIn.headers.get('set-cookie'), /d01i_admin_session/);
+  } finally {
+    config.admin.mfaRequired = original;
+  }
+});
+
+test('niedostepny PostgreSQL zwraca 503 na health i obsluzony blad na zwyklej trasie', async (context) => {
+  const { pool } = await import('../src/db/pool.js');
+  context.mock.method(pool, 'query', async () => { throw new Error('testowa przerwa polaczenia z baza'); });
+  const health = await t.client('/api/v1/admin/ops/health', { signal: AbortSignal.timeout(2000) });
+  assert.equal(health.status, 503);
+  assert.equal((await health.json()).db, false);
+  const api = await t.client('/api/v1/config', { signal: AbortSignal.timeout(2000) });
+  assert.equal(api.status, 500);
+  assert.equal((await api.json()).error, 'INTERNAL_ERROR');
+});

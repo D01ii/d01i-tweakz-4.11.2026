@@ -139,14 +139,25 @@ function Read-State {
             foreach ($p in $script:State.Keys) {
                 if ($null -ne $j.$p) { $script:State[$p] = $j.$p }
             }
-        } catch {}
+        } catch { throw "Nie mozna odczytac stanu zmian: $($_.Exception.Message)" }
     }
     foreach ($p in @('RegUndo','ServiceUndo','DisabledTasks','Applied','MsiTouched','CreatedRegistryKeys','BcdUndo','PowerUndo','DnsUndo','NetUndo','FileUndo')) {
         $script:State[$p] = @($script:State[$p])
     }
 }
 function Write-State {
-    try { ($script:State | ConvertTo-Json -Depth 8) | Set-Content -LiteralPath $script:StateFile -Encoding UTF8 -Force } catch {}
+    $temp = "$($script:StateFile).$PID.tmp"
+    try {
+        $script:State | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $temp -Encoding UTF8 -ErrorAction Stop
+        if ([IO.File]::Exists($script:StateFile)) {
+            [IO.File]::Replace($temp, $script:StateFile, "$temp.bak")
+            Remove-Item -LiteralPath "$temp.bak" -Force -ErrorAction SilentlyContinue
+        } else {
+            [IO.File]::Move($temp, $script:StateFile)
+        }
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
 }
 
 # ====================== LOGOWANIE + DESIGN (z darmowej) ======================
@@ -361,8 +372,8 @@ function Set-Reg {
     } catch {}
     if (-not ($script:State.RegUndo | Where-Object { $_.Path -eq $Path -and $_.Name -eq $Name })) {
         $script:State.RegUndo += [pscustomobject]@{Path=$Path;Name=$Name;HadValue=$had;OldValue=$old;OldType=$oldT}
-        Write-State
     }
+    Write-State
     try {
         if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force -ErrorAction Stop | Out-Null }
         if ($Name -eq '(default)') {
@@ -387,8 +398,8 @@ function Remove-Reg {
     } catch {}
     if (-not ($script:State.RegUndo | Where-Object { $_.Path -eq $Path -and $_.Name -eq $Name })) {
         $script:State.RegUndo += [pscustomobject]@{Path=$Path;Name=$Name;HadValue=$had;OldValue=$old;OldType=$oldT}
-        Write-State
     }
+    Write-State
     if (-not $had) { Write-Info "REG: $Name nie istnieje - pomijam."; return }
     try {
         Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction Stop
@@ -405,8 +416,8 @@ function Set-Svc {
     $oldM = if ($w) { $w.StartMode } elseif ($svc.PSObject.Properties['StartType']) { $svc.StartType.ToString() } else { 'Manual' }
     if (-not ($script:State.ServiceUndo | Where-Object { $_.Name -eq $Name })) {
         $script:State.ServiceUndo += [pscustomobject]@{Name=$Name;OldMode=$oldM;WasRunning=($svc.Status -eq 'Running')}
-        Write-State
     }
+    Write-State
     try {
         if ($Start -ne 'Automatic') { Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue }
         Set-Service -Name $Name -StartupType $Start -ErrorAction Stop
@@ -450,8 +461,8 @@ function Set-BcdSetting {
     if ($dup.Count -eq 0) {
         $old = Get-BcdValue -Setting $Setting
         $script:State.BcdUndo += [pscustomobject]@{ Setting=$Setting; OldValue=$old; OldExisted=($null -ne $old) }
-        Write-State
     }
+    Write-State
     & bcdedit.exe /set $Setting $Value 2>&1 | Out-Null
 }
 
@@ -463,21 +474,35 @@ function Restore-Bcd {
         try {
             if ($e.OldExisted) {
                 & bcdedit.exe /set $e.Setting $e.OldValue 2>&1 | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "bcdedit zakonczyl sie kodem $LASTEXITCODE" }
                 Write-Ok ("BCD przywrocone: {0}={1}" -f $e.Setting, $e.OldValue)
             } else {
                 & bcdedit.exe /deletevalue '{current}' $e.Setting 2>&1 | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "bcdedit zakonczyl sie kodem $LASTEXITCODE" }
                 Write-Ok ("BCD usuniete (utworzone przez d01i): {0}" -f $e.Setting)
             }
-        } catch { Write-Warn ("BCD {0}: {1}" -f $e.Setting, $_.Exception.Message) }
+        } catch { Write-Error ("BCD {0}: {1}" -f $e.Setting, $_.Exception.Message) -ErrorAction Continue }
     }
 }
 
+function Get-ActivePowerScheme {
+    $out = & powercfg.exe /getactivescheme 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -and $out -match '(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}') {
+        return $Matches[0]
+    }
+    throw 'Nie mozna odczytac aktywnego planu zasilania.'
+}
+
 function Get-PowerVal {
-    param([string]$SubG, [string]$Setting, [string]$Scope)
-    $q = & powercfg.exe /query SCHEME_CURRENT $SubG $Setting 2>&1 | Out-String
-    if ($Scope -eq 'AC' -and $q -match 'zasilania AC.*?:\s*([0-9a-fA-Fx]+)') { return $Matches[1] }
-    if ($Scope -eq 'DC' -and $q -match 'zasilania DC.*?:\s*([0-9a-fA-Fx]+)') { return $Matches[1] }
-    return $null
+    param([string]$Scheme,[string]$SubG,[string]$Setting,[string]$Scope)
+    $out = & powercfg.exe /query $Scheme $SubG $Setting 2>&1 | Out-String
+    # Indeksy AC i DC sa dwiema ostatnimi wartosciami hex w wyniku dla danego ustawienia.
+    $indices = [regex]::Matches($out, '(?im):\s*(0x[0-9a-f]+)[ \t]*\r?$')
+    if ($LASTEXITCODE -ne 0 -or $indices.Count -lt 2) {
+        throw "Nie mozna odczytac wartosci $SubG/$Setting w planie $Scheme."
+    }
+    if ($Scope -eq 'DC') { return $indices[$indices.Count - 1].Groups[1].Value }
+    return $indices[$indices.Count - 2].Groups[1].Value
 }
 
 function Set-PowerPlan {
@@ -511,30 +536,35 @@ function Set-Power {
     param([string]$SubG,[string]$Setting,[string]$Val,[ValidateSet('AC','DC')][string]$AcDc='AC')
     if ($script:DryRun) { Write-Info ("[DRY-RUN] powercfg /set{0}valueindex {1} {2} {3}" -f $AcDc.ToLower(),$SubG,$Setting,$Val); return $true }
     Assert-Backup
-    $dup = @($script:State.PowerUndo | Where-Object { $_.SubG -eq $SubG -and $_.Setting -eq $Setting -and $_.Scope -eq $AcDc } | Select-Object -First 1)
-    if ($dup.Count -eq 0) {
-        $old = Get-PowerVal -SubG $SubG -Setting $Setting -Scope $AcDc
-        $script:State.PowerUndo += [pscustomobject]@{ SubG=$SubG; Setting=$Setting; Scope=$AcDc; OldValue=$old; OldExisted=($null -ne $old) }
-        Write-State
+    $scheme = Get-ActivePowerScheme
+    $saved = $script:State.PowerUndo | Where-Object {
+        $_.Scheme -eq $scheme -and $_.SubG -eq $SubG -and $_.Setting -eq $Setting -and $_.Scope -eq $AcDc
+    } | Select-Object -First 1
+    if (-not $saved) {
+        $old = Get-PowerVal -Scheme $scheme -SubG $SubG -Setting $Setting -Scope $AcDc
+        $script:State.PowerUndo += [pscustomobject]@{ Scheme=$scheme; SubG=$SubG; Setting=$Setting; Scope=$AcDc; OldValue=$old; OldExisted=$true }
     }
+    Write-State
     $flag = if ($AcDc -eq 'DC') {'/setdcvalueindex'} else {'/setacvalueindex'}
-    & powercfg.exe $flag SCHEME_CURRENT $SubG $Setting $Val 2>&1 | Out-Null
-    if (-not $script:DryRun) { & powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null }
+    & powercfg.exe $flag $scheme $SubG $Setting $Val 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    & powercfg.exe /setactive $scheme 2>&1 | Out-Null
     return ($LASTEXITCODE -eq 0)
 }
 
 function Restore-PowerUndo {
-    $saved = @($script:State.PowerUndo)
-    if ($saved.Count -eq 0) { Write-Info 'Brak zapisanych zmian powercfg.'; return }
-    foreach ($e in $saved) {
-        if (-not $e.OldExisted) { Write-Info ("Pomijam {0}/{1}/{2} (nie istnialo przed zmiana)." -f $e.SubG,$e.Setting,$e.Scope); continue }
-        $flag = if ($e.Scope -eq 'DC') {'/setdcvalueindex'} else {'/setacvalueindex'}
-        & powercfg.exe $flag SCHEME_CURRENT $e.SubG $e.Setting $e.OldValue 2>&1 | Out-Null
-        Write-Ok ("powercfg przywrocone: {0}/{1}/{2}={3}" -f $e.SubG,$e.Setting,$e.Scope,$e.OldValue)
+    foreach ($entry in @($script:State.PowerUndo)) {
+        if (-not $entry.Scheme -or -not $entry.OldExisted) {
+            Write-Error "Niepelny zapis powercfg $($entry.SubG)/$($entry.Setting); brak identyfikatora planu lub pierwotnej wartosci." -ErrorAction Continue
+            continue
+        }
+        $flag = if ($entry.Scope -eq 'DC') {'/setdcvalueindex'} else {'/setacvalueindex'}
+        & powercfg.exe $flag $entry.Scheme $entry.SubG $entry.Setting $entry.OldValue 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Nie przywrocono powercfg $($entry.SubG)/$($entry.Setting) w planie $($entry.Scheme)." -ErrorAction Continue
+        }
     }
-    & powercfg.exe /setactive SCHEME_CURRENT 2>&1 | Out-Null
 }
-
 
 # ====================== TWEAKI ======================
 function Enable-Ultimate {
@@ -664,16 +694,21 @@ function Set-Network {
     }
     try {
         Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | ForEach-Object {
-            # Backup stanu adaptera PRZED zmiana (RSC, zarzadzanie energia, PnPCapabilities).
-            if (-not ($script:State.NetUndo | Where-Object { $_.Name -eq $_.Name })) {
-                $rsc = $null; $pm = $null
-                try { $rsc = (Get-NetAdapterRsc -Name $_.Name -ErrorAction Stop).IPv4 } catch {}
-                try { $pm  = (Get-NetAdapterPowerManagement -Name $_.Name -ErrorAction Stop).AllowComputerToTurnOffDevice } catch {}
-                $script:State.NetUndo += [pscustomobject]@{ Name=$_.Name; RscIPv4=$rsc; RscIPv6=$rsc; PowerMgmt=$pm; PnPCapabilities=$null }
+            $adapterName = $_.Name
+            $nu = $script:State.NetUndo | Where-Object Name -eq $adapterName | Select-Object -First 1
+            if (-not $nu) {
+                $nu = [pscustomobject]@{ Name=$adapterName; AdvProps=@() }
+                $script:State.NetUndo += $nu
             }
-            $nu = $script:State.NetUndo | Where-Object { $_.Name -eq $_.Name } | Select-Object -First 1
-            Disable-NetAdapterRsc -Name $_.Name -IPv4 -IPv6 -ErrorAction SilentlyContinue
-            Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue
+            try {
+                if ($null -eq $nu.RscIPv4 -or $null -eq $nu.RscIPv6) {
+                    $rsc = Get-NetAdapterRsc -Name $adapterName -ErrorAction Stop
+                    $nu | Add-Member -NotePropertyName RscIPv4 -NotePropertyValue ([bool]$rsc.IPv4Enabled) -Force
+                    $nu | Add-Member -NotePropertyName RscIPv6 -NotePropertyValue ([bool]$rsc.IPv6Enabled) -Force
+                }
+                Write-State
+                Disable-NetAdapterRsc -Name $adapterName -IPv4 -IPv6 -ErrorAction Stop
+            } catch { Write-Warn "Nie zmieniono RSC dla ${adapterName}: $($_.Exception.Message)" }
             $did = if ($_.PnPDeviceID) { [string]$_.PnPDeviceID } else { [string]$_.DeviceID }
             $nk = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}' -ErrorAction SilentlyContinue | Where-Object {
                 try { (Get-ItemPropertyValue $_.PSPath DeviceInstanceID -ErrorAction SilentlyContinue) -ieq $did } catch { $false }
@@ -681,36 +716,37 @@ function Set-Network {
             if ($nk) {
                 $cur = 0
                 try { $cur = [int](Get-ItemPropertyValue $nk.PSPath PnPCapabilities -ErrorAction SilentlyContinue) } catch {}
-                if ($nu -and $null -eq $nu.PnPCapabilities) { $nu.PnPCapabilities = $cur; Write-State }
                 Set-Reg -Path $nk.PSPath -Name PnPCapabilities -Value ($cur -bor 24) -Type DWord
             }
         }
     } catch {}
-    Write-Ok 'TCP/IP: Nagle off, QoS 0%, NIC power off.'
+    Write-Ok 'Zakonczono konfiguracje TCP/IP i RSC. Sprawdz komunikaty powyzej.'
     $script:RebootNeeded=$true; Add-Applied 'net-tcp'
 }
 function Restore-NetUndo {
-    foreach ($e in @($script:State.NetUndo)) {
-        if ($null -ne $e.RscIPv4) {
-            try { Enable-NetAdapterRsc -Name $e.Name -IPv4 -ErrorAction Stop } catch { try { Set-NetAdapterRsc -Name $e.Name -IPv4 $true -ErrorAction Stop } catch {} }
-        }
-        if ($null -ne $e.PowerMgmt) {
-            try { Enable-NetAdapterPowerManagement -Name $e.Name -ErrorAction Stop } catch {}
-        }
-        foreach ($ap in @($e.AdvProps)) {
-            if (-not $ap.HadValue) { continue }
-            try { Set-NetAdapterAdvancedProperty -Name $e.Name -RegistryKeyword $ap.Keyword -RegistryValue $ap.OldValue -NoRestart -ErrorAction Stop | Out-Null
-                  Write-Ok "NIC przywrocone: $($e.Name) $($ap.Keyword)=$($ap.OldValue)" }
-            catch { Write-Warn "Nie przywrocono $($ap.Keyword) dla $($e.Name)." }
+    foreach ($entry in @($script:State.NetUndo)) {
+        try {
+            if ($null -ne $entry.RscIPv4 -and $null -ne $entry.RscIPv6) {
+                Set-NetAdapterRsc -Name $entry.Name -IPv4Enabled ([bool]$entry.RscIPv4) -IPv6Enabled ([bool]$entry.RscIPv6) -ErrorAction Stop
+            }
+            if ($null -ne $entry.PowerMgmt) {
+                Set-NetAdapterPowerManagement -Name $entry.Name -AllowComputerToTurnOffDevice $entry.PowerMgmt -ErrorAction Stop
+            }
+        } catch { Write-Error "Nie przywrocono NIC $($entry.Name): $($_.Exception.Message)" -ErrorAction Continue }
+        foreach ($property in @($entry.AdvProps)) {
+            if (-not $property.HadValue) { continue }
+            try {
+                Set-NetAdapterAdvancedProperty -Name $entry.Name -RegistryKeyword $property.Keyword -RegistryValue $property.OldValue -NoRestart -ErrorAction Stop | Out-Null
+            } catch { Write-Error "Nie przywrocono $($property.Keyword) dla $($entry.Name): $($_.Exception.Message)" -ErrorAction Continue }
         }
     }
 }
 
 function Restore-FileUndo {
     foreach ($e in @($script:State.FileUndo)) {
-        try { Set-Content -LiteralPath $e.Path -Value $e.OldContent -Encoding UTF8 -Force
+        try { Set-Content -LiteralPath $e.Path -Value $e.OldContent -Encoding UTF8 -Force -ErrorAction Stop
               Write-Ok "Plik przywrocony: $($e.Path)" }
-        catch { Write-Warn "Nie przywrocono pliku $($e.Path): $($_.Exception.Message)" }
+        catch { Write-Error "Nie przywrocono pliku $($e.Path): $($_.Exception.Message)" -ErrorAction Continue }
     }
 }
 
@@ -749,32 +785,51 @@ function Set-AutoDns {
     if (-not $best) { Write-Warn 'Zaden resolver DNS nie odpowiedzial - NIE zmieniam konfiguracji.'; return }
     Write-Ok "Najszybszy resolver: $($best.N) ($bestMs ms)"
     Assert-Backup
-    Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | ForEach-Object {
-        # Backup oryginalnej konfiguracji DNS interfejsu (wszystkie adresy + DHCP) przed zmiana.
-        if (-not ($script:State.DnsUndo | Where-Object { $_.IfIndex -eq $_.ifIndex })) {
-            try {
-                $cur = Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ErrorAction Stop
-                $script:State.DnsUndo += [pscustomobject]@{
-                    IfIndex=$_.ifIndex; InterfaceAlias=$_.Name
-                    ServerAddresses=@($cur.ServerAddresses); Dhcp=($cur.ConnectionSpecificSuffix -ne $null -and $cur.ServerAddresses.Count -eq 0)
-                }
-            } catch { $script:State.DnsUndo += [pscustomobject]@{ IfIndex=$_.ifIndex; InterfaceAlias=$_.Name; ServerAddresses=@(); Dhcp=$true } }
-            Write-State
-        }
-        Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses ($best.A,$best.B) -ErrorAction SilentlyContinue
-    }
-    Write-Ok "DNS ustawione na $($best.N)."; Add-Applied "net-dns-$($best.N)"
-}
-function Restore-DnsUndo {
-    foreach ($e in @($script:State.DnsUndo)) {
+    $changed = 0
+    foreach ($adapter in @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up')) {
         try {
-            if ($e.Dhcp -eq $true -or @($e.ServerAddresses).Count -eq 0) {
-                Set-DnsClientServerAddress -InterfaceIndex $e.IfIndex -ResetServerAddresses -ErrorAction Stop
-            } else {
-                Set-DnsClientServerAddress -InterfaceIndex $e.IfIndex -ServerAddresses @($e.ServerAddresses) -ErrorAction Stop
+            $index = $adapter.ifIndex
+            $dns = Get-DnsClientServerAddress -InterfaceIndex $index -AddressFamily IPv4 -ErrorAction Stop
+            if (-not ($script:State.DnsUndo | Where-Object IfIndex -eq $index)) {
+                $guid = ([guid]$adapter.InterfaceGuid).ToString('B')
+                $path = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid"
+                $settings = Get-ItemProperty -LiteralPath $path -ErrorAction Stop
+                $entry = [pscustomobject]@{
+                    IfIndex=$index; InterfaceAlias=$adapter.Name; InterfaceGuid=$guid; AddressFamily='IPv4'
+                    ServerAddresses=@($dns.ServerAddresses); Dhcp=[string]::IsNullOrWhiteSpace($settings.NameServer)
+                }
+                $script:State.DnsUndo += $entry
+                try { Write-State } catch {
+                    $script:State.DnsUndo = @($script:State.DnsUndo | Where-Object { $_ -ne $entry })
+                    throw
+                }
             }
-            Write-Ok ("DNS przywrocone: {0} -> {1}" -f $e.InterfaceAlias, (($e.ServerAddresses -join ', ') -replace '^$','DHCP'))
-        } catch { Write-Warn "Nie przywrocono DNS dla interfejsu $($e.InterfaceAlias): $($_.Exception.Message)" }
+            Set-DnsClientServerAddress -InputObject $dns -ServerAddresses ($best.A,$best.B) -ErrorAction Stop
+            $changed++
+        } catch { Write-Warn "Nie zmieniono DNS dla $($adapter.Name): $($_.Exception.Message)" }
+    }
+    if ($changed -gt 0) {
+        Write-Ok "DNS $($best.N) ustawione na $changed interfejsach."
+        Add-Applied "net-dns-$($best.N)"
+    }
+}
+
+function Restore-DnsUndo {
+    foreach ($entry in @($script:State.DnsUndo)) {
+        try {
+            $target = @{ InterfaceIndex = $entry.IfIndex }
+            if ($entry.InterfaceGuid) {
+                $adapter = Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object InterfaceGuid -eq ([guid]$entry.InterfaceGuid) | Select-Object -First 1
+                if (-not $adapter) { throw 'Nie znaleziono zapisanego interfejsu.' }
+                $target = @{ InputObject = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily $entry.AddressFamily -ErrorAction Stop }
+            }
+            if ($entry.Dhcp -eq $true -or @($entry.ServerAddresses).Count -eq 0) {
+                Set-DnsClientServerAddress @target -ResetServerAddresses -ErrorAction Stop
+            } else {
+                Set-DnsClientServerAddress @target -ServerAddresses @($entry.ServerAddresses) -ErrorAction Stop
+            }
+            Write-Ok "DNS przywrocone: $($entry.InterfaceAlias)"
+        } catch { Write-Error "Nie przywrocono DNS dla $($entry.InterfaceAlias): $($_.Exception.Message)" -ErrorAction Continue }
     }
 }
 function Set-MsiMode {
@@ -840,11 +895,14 @@ function Set-NetworkLatency {
                         Write-State
                     }
                     $nu = $script:State.NetUndo | Where-Object { $_.Name -eq $n.Name } | Select-Object -First 1
+                    if (-not $nu.PSObject.Properties['AdvProps']) {
+                        $nu | Add-Member -NotePropertyName AdvProps -NotePropertyValue @()
+                    }
                     if (-not ($nu.AdvProps | Where-Object { $_.Keyword -eq $name })) {
                         $nu.AdvProps += [pscustomobject]@{ Keyword=$name; OldValue=$cur.RegistryValue; HadValue=($null -ne $cur.RegistryValue) }
-                        Write-State
                     }
                     if ($cur.RegistryValue -ne '0') {
+                        Write-State
                         Set-NetAdapterAdvancedProperty -Name $n.Name -RegistryKeyword $name -RegistryValue '0' -NoRestart -ErrorAction Stop | Out-Null
                         $changed++
                     }
@@ -1294,17 +1352,18 @@ function Restore-RegistryUndo {
                 } else {
                     New-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value $value -PropertyType $entry.OldType -Force -ErrorAction Stop | Out-Null
                 }
-            } elseif (Test-Path -LiteralPath $entry.Path) {
-                Remove-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Force -ErrorAction SilentlyContinue
+            } elseif ((Test-Path -LiteralPath $entry.Path) -and
+                      ((Get-Item -LiteralPath $entry.Path -ErrorAction Stop).GetValueNames() -contains $(if ($entry.Name -eq '(default)') { '' } else { $entry.Name }))) {
+                Remove-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Force -ErrorAction Stop
             }
-        } catch { Write-Warn "Nie przywrocono REG $($entry.Path)\$($entry.Name): $($_.Exception.Message)" }
+        } catch { Write-Error "Nie przywrocono REG $($entry.Path)\$($entry.Name): $($_.Exception.Message)" -ErrorAction Continue }
     }
 }
 function Restore-CreatedRegistryKeys {
     # Usuwamy tylko klucze utworzone przez skrypt; istniejacych wczesniej nie dotykamy.
     foreach ($path in @($script:State.CreatedRegistryKeys | Sort-Object Length -Descending)) {
-        try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }
-        catch { Write-Warn "Nie usunieto utworzonego klucza REG: $path" }
+        try { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop } }
+        catch { Write-Error "Nie usunieto utworzonego klucza REG: $path" -ErrorAction Continue }
     }
 }
 function Restore-ServiceUndo {
@@ -1315,11 +1374,14 @@ function Restore-ServiceUndo {
             '^Disabled$' { 'Disabled'; break }
             default { $null }
         }
-        if (-not $mode) { continue }
+        if (-not $mode) {
+            Write-Error "Nieznany poprzedni tryb uslugi $($entry.Name)." -ErrorAction Continue
+            continue
+        }
         try {
             Set-Service -Name $entry.Name -StartupType $mode -ErrorAction Stop
-            if ($entry.WasRunning -eq $true) { Start-Service -Name $entry.Name -ErrorAction SilentlyContinue }
-        } catch { Write-Warn "Nie przywrocono uslugi $($entry.Name)." }
+            if ($entry.WasRunning -eq $true) { Start-Service -Name $entry.Name -ErrorAction Stop }
+        } catch { Write-Error "Nie przywrocono uslugi $($entry.Name)." -ErrorAction Continue }
     }
 }
 function Restore-TaskUndo {
@@ -1330,7 +1392,7 @@ function Restore-TaskUndo {
         $taskPath = $full.Substring(0, $lastSlash + 1)
         $taskName = $full.Substring($lastSlash + 1)
         try { Enable-ScheduledTask -TaskPath $taskPath -TaskName $taskName -ErrorAction Stop | Out-Null }
-        catch { Write-Warn "Nie przywrocono zadania $full." }
+        catch { Write-Error "Nie przywrocono zadania $full." -ErrorAction Continue }
     }
 }
 function Invoke-Undo {
@@ -1366,32 +1428,54 @@ function Invoke-Undo {
         @{ Name='BCD';                          Script={ Restore-Bcd } },
         @{ Name='powercfg (PowerUndo)';         Script={ Restore-PowerUndo } }
     )
-    foreach ($st in $steps) {
-        try { & $st.Script; $results.Add($st.Name) }
-        catch { $failures.Add("$($st.Name): $($_.Exception.Message)") }
+    foreach ($step in $steps) {
+        try {
+            $errors = @(& $step.Script 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+            if ($errors.Count -eq 0) { $results.Add($step.Name) }
+            foreach ($errorRecord in $errors) { $failures.Add("$($step.Name): $errorRecord") }
+        } catch { $failures.Add("$($step.Name): $($_.Exception.Message)") }
     }
 
-    try { Unregister-ScheduledTask -TaskName $script:AutoRunTaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
-    Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Startup')) 'd01i_premium_autorun.bat') -Force -ErrorAction SilentlyContinue
+    try {
+        $task = Get-ScheduledTask -ErrorAction Stop | Where-Object TaskName -eq $script:AutoRunTaskName
+        if ($task) { $task | Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop }
+        $startupFile = Join-Path ([Environment]::GetFolderPath('Startup')) 'd01i_premium_autorun.bat'
+        if (Test-Path -LiteralPath $startupFile) { Remove-Item -LiteralPath $startupFile -Force -ErrorAction Stop }
+    } catch { $failures.Add("Autostart: $($_.Exception.Message)") }
 
-    if ($script:State.HibernationWasEnabled -eq $true) { & powercfg.exe /hibernate on 2>&1 | Out-Null }
-    elseif ($script:State.HibernationWasEnabled -eq $false) { & powercfg.exe /hibernate off 2>&1 | Out-Null }
-    # Przywracamy poprzedni aktywny plan NA KONCU (po przywroceniu jego parametrow).
-    if ($script:State.PreviousPowerScheme) { & powercfg.exe /setactive $script:State.PreviousPowerScheme 2>&1 | Out-Null }
+    if ($null -ne $script:State.HibernationWasEnabled) {
+        $mode = if ($script:State.HibernationWasEnabled) { 'on' } else { 'off' }
+        & powercfg.exe /hibernate $mode 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { $failures.Add('Nie przywrocono ustawienia hibernacji.') }
+    }
+    if ($script:State.PreviousPowerScheme -or @($script:State.PowerUndo | Where-Object Scheme).Count) {
+        try {
+            $active = if ($script:State.PreviousPowerScheme) { $script:State.PreviousPowerScheme } else { Get-ActivePowerScheme }
+            & powercfg.exe /setactive $active 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "powercfg zakonczyl sie kodem $LASTEXITCODE" }
+        } catch { $failures.Add("Aktywny plan zasilania: $($_.Exception.Message)") }
+    }
 
     # Stan resetujemy TYLKO gdy wszystko sie powiodlo - inaczej zostaje do ponownego UNDO.
     if ($failures.Count -eq 0) {
+        $previousState = $script:State
         $script:State = [ordered]@{
             Version='2.5'; LastBackupDir=''; RegUndo=@(); ServiceUndo=@(); DisabledTasks=@()
             VbsDisabled=$false; CreatedUltimate=$false; UltimateSchemeGuid=''; PreviousPowerScheme=''
             HibernationWasEnabled=$null; Applied=@(); MsiTouched=@(); CreatedRegistryKeys=@()
             BcdUndo=@(); PowerUndo=@(); DnsUndo=@(); NetUndo=@(); FileUndo=@()
         }
-        Write-State
-        $script:BackupDone=$false
-        Write-Ok 'Cofanie zakonczone pelnym sukcesem - stan wyczyszczony.'
-    } else {
-        Write-Warn 'Cofanie CZES CIOWE - backupy NIE zostaly usuniete (ponow opcja 16, aby sprobowac ponownie).'
+        try {
+            Write-State
+            $script:BackupDone=$false
+            Write-Ok 'Cofanie zakonczone pelnym sukcesem - stan wyczyszczony.'
+        } catch {
+            $script:State = $previousState
+            $failures.Add("Zapis stanu po przywroceniu: $($_.Exception.Message)")
+        }
+    }
+    if ($failures.Count -gt 0) {
+        Write-Warn 'Cofanie czesciowe. Zachowano stan do ponownej proby.'
     }
     $script:RebootNeeded=$true
     Write-Host ''

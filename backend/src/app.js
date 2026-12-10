@@ -9,7 +9,7 @@ import { ipHashMiddleware, blockCheckMiddleware, errorHandler, notFound } from '
 import licenseV1 from './routes/v1/license.js';
 import adminAuth from './routes/admin/auth.js';
 import adminLicenses from './routes/admin/licenses.js';
-import adminOps from './routes/admin/ops.js';
+import adminOps, { health } from './routes/admin/ops.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -40,6 +40,7 @@ export function createApp() {
   app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   app.use(cookieParser());
   app.use(ipHashMiddleware);
+  app.get('/api/v1/admin/ops/health', health);
   app.use(blockCheckMiddleware);
 
   app.get('/api/v1/config', (req, res) => res.json({ ok: true, config: safePublicConfig() }));

@@ -14,15 +14,19 @@ export function ipHashMiddleware(req, res, next) {
 /** Odrzuca zablokowane IP z czytelna odpowiedzia (blokady sa zawsze czasowe). */
 export async function blockCheckMiddleware(req, res, next) {
   if (!req.ipHash) return next();
-  const block = await isBlocked(req.ipHash);
-  if (block) {
-    return res.status(429).json({
-      error: 'IP_TEMPORARILY_BLOCKED',
-      message: 'Zbyt wiele podejrzanych żądań. Blokada wygasa automatycznie.',
-      until: block.until,
-    });
+  try {
+    const block = await isBlocked(req.ipHash);
+    if (block) {
+      return res.status(429).json({
+        error: 'IP_TEMPORARILY_BLOCKED',
+        message: 'Zbyt wiele podejrzanych żądań. Blokada wygasa automatycznie.',
+        until: block.until,
+      });
+    }
+    next();
+  } catch (error) {
+    next(error);
   }
-  next();
 }
 
 /** Standardowa odpowiedz bledu. */
